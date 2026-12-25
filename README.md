@@ -10,6 +10,7 @@ Application desktop moderne pour le mixage multi-video / multi-audio avec suppor
 - **Mixage audio** : Superposez plusieurs pistes audio avec controle du volume
 - **Controles avances** : Mute, Solo, et volume par piste
 - **Acceleration GPU** : Support NVIDIA, AMD, Intel QSV et VAAPI
+- **Musique sur mesure** : Repetition jusqu'a la fin de la video, fondu de fin
 - **Previsualisation** : Preview rapide (60s) ou complete
 - **Export flexible** : MKV, MP4 ou WebM
 - **Interface moderne** : Theme sombre elegant avec Tailwind CSS
@@ -28,9 +29,9 @@ Application desktop moderne pour le mixage multi-video / multi-audio avec suppor
 ## Prerequis
 
 ### Systeme
-- Node.js 18+ et npm
-- Rust (pour le build)
-- FFmpeg (ffmpeg, ffprobe, ffplay pour la preview)
+- Node.js 20+ et npm
+- Rust (pour le build), avec les [bibliotheques demandees par Tauri](https://v2.tauri.app/start/prerequisites/)
+- FFmpeg 4.4 ou plus recent (ffmpeg, ffprobe, ffplay pour la preview)
 
 ### Installation de FFmpeg
 
@@ -89,7 +90,7 @@ npm run tauri build
 ### Ajouter des medias
 
 1. Cliquez sur **"+ Ajouter"** dans le panneau Videos ou Musiques
-2. Selectionnez vos fichiers
+2. Selectionnez vos fichiers, ou glissez-les dans la fenetre : videos et musiques sont triees toutes seules
 3. Reorganisez l'ordre avec les boutons de deplacement
 
 ### Controles audio
@@ -104,16 +105,23 @@ npm run tauri build
 |--------|-------------|
 | Audio des videos | Inclure l'audio original des videos |
 | Musiques | Inclure les pistes audio ajoutees |
+| Repeter la musique | Reprendre les morceaux dans l'ordre jusqu'a la fin de la video |
 | Couper musique a la fin | Arreter la musique a la fin de la video |
-| Cross-fade audio | Duree du fondu enchaine audio (1-20s) |
-| Cross-fade video | Duree du fondu enchaine video (0-5s) |
+| Volumes | Volume general des videos et des musiques (0-110%) |
+| Fondu entre les videos | Duree du fondu enchaine video (0-5s), raccourci si un clip est trop court |
+| Fondu entre les musiques | Duree du fondu enchaine audio (1-20s) |
+| Fondu de fin | Baisse progressive de la musique avant sa fin (0-10s) |
 | Acceleration GPU | Utiliser le GPU pour l'encodage |
 | Vitesse | Prereglage de vitesse d'encodage |
 
+Des clips de tailles ou de cadences differentes peuvent etre melanges : ils sont ramenes a la
+taille du plus grand, avec des bandes noires si besoin. Une video H.264 seule est copiee sans etre
+reencodee (MKV et MP4) : l'export est rapide et sans perte.
+
 ### Previsualisation
 
-- **Preview 60s** : Genere une previsualisation des 60 premieres secondes
-- **Preview complete** : Genere une previsualisation complete
+- **Apercu 60 s** : Genere une previsualisation des 60 premieres secondes
+- **Apercu complet** : Genere une previsualisation complete
 
 ### Export
 
@@ -122,13 +130,15 @@ npm run tauri build
 3. Selectionnez l'emplacement de sauvegarde
 4. Cliquez sur **"Annuler"** pour interrompre l'export si necessaire
 
+Le fichier final n'apparait qu'une fois l'export reussi. En attendant, un fichier `.partiel` est ecrit a cote.
+
 ## Formats supportes
 
 ### Video (entree)
 - MP4, MKV, MOV, AVI, WebM
 
 ### Audio (entree)
-- MP3, WAV, FLAC, AAC, OGG
+- MP3, WAV, FLAC, AAC, M4A, OGG
 
 ### Export
 - MKV (Matroska) - Recommande
@@ -169,6 +179,8 @@ Video-Musique/
 │   ├── App.tsx           # Composant principal
 │   ├── components/       # Composants React
 │   │   ├── Header.tsx
+│   │   ├── MediaPanel.tsx    # Cadre commun aux deux listes
+│   │   ├── MediaItem.tsx     # Ligne commune aux deux listes
 │   │   ├── VideoPanel.tsx
 │   │   ├── AudioPanel.tsx
 │   │   ├── SettingsPanel.tsx
@@ -177,16 +189,22 @@ Video-Musique/
 │   ├── store/
 │   │   └── useStore.ts   # Store Zustand
 │   ├── types/
-│   │   └── index.ts      # Types TypeScript
+│   │   └── index.ts      # Types TypeScript et calculs de duree
+│   ├── utils/
+│   │   └── dialogs.ts    # Fenetres de fichiers et confirmations
 │   └── styles/
 │       └── index.css     # Styles Tailwind
 └── src-tauri/
     ├── Cargo.toml        # Dependances Rust
     ├── tauri.conf.json   # Configuration Tauri
+    ├── capabilities/     # Droits de la fenetre
+    ├── icons/            # Icones de l'application
     └── src/
         ├── main.rs       # Point d'entree Rust
         ├── lib.rs        # Module principal
-        ├── ffmpeg.rs     # Operations FFmpeg
+        ├── ffmpeg.rs     # Execution de FFmpeg et commandes Tauri
+        ├── command.rs    # Construction des commandes FFmpeg
+        ├── probe.rs      # Lecture des fichiers avec ffprobe
         └── models.rs     # Modeles de donnees
 ```
 
@@ -217,12 +235,16 @@ ffmpeg -version
 |----------|-------------|
 | `npm run dev` | Lance le serveur de developpement |
 | `npm run build` | Build le frontend |
+| `npm test` | Teste les calculs et l'etat de l'interface |
 | `npm run tauri dev` | Lance l'app en mode developpement |
 | `npm run tauri build` | Build l'application pour la distribution |
 
+Les tests du moteur se lancent dans `src-tauri` avec `cargo test`, apres un `npm run build`. Ils font de
+vrais exports sur de petits clips si FFmpeg est installe.
+
 ## Licence
 
-MIT License - Voir le fichier LICENSE pour plus de details.
+MIT License
 
 ## Contribution
 
