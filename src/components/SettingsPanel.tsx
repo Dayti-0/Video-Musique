@@ -70,7 +70,9 @@ function SettingsPanel() {
           <h3 className="settings-title">Audio</h3>
           {checkbox('include_video_audio', "Inclure l'audio des vidéos")}
           {checkbox('include_music', 'Inclure les musiques')}
-          {checkbox('cut_music_at_end', 'Couper la musique à la fin de la vidéo')}
+          {checkbox('loop_music', "Répéter la musique jusqu'à la fin de la vidéo")}
+          {!settings.loop_music &&
+            checkbox('cut_music_at_end', 'Couper la musique à la fin de la vidéo')}
         </div>
 
         <div className="space-y-2">
@@ -102,6 +104,12 @@ function SettingsPanel() {
             'Fondu entre les musiques',
             { min: 1, max: 20 },
             `${Math.round(settings.audio_crossfade)} s`
+          )}
+          {slider(
+            'music_fade_out',
+            'Fondu de fin de la musique',
+            { min: 0, max: 10 },
+            settings.music_fade_out > 0 ? `${Math.round(settings.music_fade_out)} s` : 'aucun'
           )}
         </div>
 

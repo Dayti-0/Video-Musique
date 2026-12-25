@@ -142,6 +142,22 @@ fn remplace_le_son_des_videos() {
 }
 
 #[test]
+fn repete_la_musique_puis_l_eteint() {
+    let Some(folder) = Folder::new("repete") else { return };
+    let clip = folder.silent_clip("a.mp4", 8);
+    let music = folder.sound("m.wav", 3);
+    let mut project = project(&[&clip], &[&music]);
+    project.settings.audio_crossfade = 1.0;
+    project.settings.loop_music = true;
+    project.settings.music_fade_out = 2.0;
+    let output = folder.path("film.mkv");
+    assert_duration(&export(&project, &output).1, 8.0);
+    let (start, repeated, end) = (volume(&output, 0.5), volume(&output, 5.0), volume(&output, 7.1));
+    assert!((start - repeated).abs() < 1.0, "{start} dB puis {repeated} dB");
+    assert!(end < repeated - 5.0, "{repeated} dB puis {end} dB");
+}
+
+#[test]
 fn exporte_en_webm() {
     let Some(folder) = Folder::new("webm") else { return };
     let clip = folder.clip("a.mp4", "160x120", 25, 1);

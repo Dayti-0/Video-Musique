@@ -19,6 +19,8 @@ export interface ProjectSettings {
   audio_crossfade: number;
   video_crossfade: number;
   cut_music_at_end: boolean;
+  loop_music: boolean;
+  music_fade_out: number;
   video_volume: number;
   music_volume: number;
   use_gpu: boolean;
@@ -76,6 +78,8 @@ export const DEFAULT_SETTINGS: ProjectSettings = {
   audio_crossfade: 10,
   video_crossfade: 1,
   cut_music_at_end: false,
+  loop_music: false,
+  music_fade_out: 0,
   video_volume: 100,
   music_volume: 70,
   use_gpu: true,
@@ -155,7 +159,7 @@ export function getExportDuration(
   settings: ProjectSettings
 ): number {
   const video = getVideoDuration(videos, settings.video_crossfade);
-  if (!settings.include_music || settings.cut_music_at_end) return video;
+  if (!settings.include_music || settings.cut_music_at_end || settings.loop_music) return video;
   return Math.max(video, getMusicDuration(tracks, settings.audio_crossfade));
 }
 

@@ -43,6 +43,11 @@ pub struct ProjectSettings {
     pub video_crossfade: f64,
     #[serde(default)]
     pub cut_music_at_end: bool,
+    #[serde(default)]
+    pub loop_music: bool,
+    /// Duree en secondes, 0 pour une fin nette.
+    #[serde(default)]
+    pub music_fade_out: f64,
     #[serde(default = "default_video_volume")]
     pub video_volume: f64,
     #[serde(default = "default_music_volume")]
@@ -68,6 +73,8 @@ impl Default for ProjectSettings {
             audio_crossfade: 10.0,
             video_crossfade: 1.0,
             cut_music_at_end: false,
+            loop_music: false,
+            music_fade_out: 0.0,
             video_volume: 100.0,
             music_volume: 70.0,
             use_gpu: true,

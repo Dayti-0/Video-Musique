@@ -48,6 +48,7 @@ test("la durée de l'export suit la musique si elle n'est pas coupée", () => {
   const settings = { ...DEFAULT_SETTINGS, video_crossfade: 0 };
   assert.equal(getExportDuration(clips(10), tracks(30), settings), 30);
   assert.equal(getExportDuration(clips(10), tracks(30), { ...settings, cut_music_at_end: true }), 10);
+  assert.equal(getExportDuration(clips(10), tracks(30), { ...settings, loop_music: true }), 10);
   assert.equal(getExportDuration(clips(10), tracks(30), { ...settings, include_music: false }), 10);
 });
 

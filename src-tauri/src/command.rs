@@ -6,6 +6,8 @@ use crate::probe::MediaInfo;
 const MAX_VOLUME: f64 = 1.1;
 const MAX_FPS: f64 = 60.0;
 const DEFAULT_FPS: (u32, u32) = (30, 1);
+/// Morceaux ouverts en meme temps, au plus, pour repeter la musique.
+const MAX_LOOPED_TRACKS: usize = 100;
 /// Toutes les pistes passent dans ce format avant d'etre enchainees ou melangees.
 const AUDIO_FORMAT: &str = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
 
@@ -47,6 +49,7 @@ pub struct Montage {
     video_volume: f64,
     include_video_audio: bool,
     cut_music_at_end: bool,
+    music_fade_out: f64,
 }
 
 impl Montage {
@@ -77,12 +80,23 @@ impl Montage {
             music.push(Input { path: track.path.clone(), volume, info });
         }
 
+        let video_crossfade = fit_video_crossfade(&durations(&clips), settings.video_crossfade);
+        let mut audio_crossfade = settings.audio_crossfade;
+        if settings.loop_music && !music.is_empty() {
+            // Un fondu aussi long que le morceau empecherait la repetition d'avancer
+            let shortest = durations(&music).into_iter().fold(f64::INFINITY, f64::min);
+            audio_crossfade = limit(audio_crossfade, shortest / 2.0);
+            let target = chain_duration(&durations(&clips), &vec![video_crossfade; clips.len() - 1]);
+            music = repeat_music(&music, audio_crossfade, target)?;
+        }
+
         Ok(Self {
-            video_crossfade: fit_video_crossfade(&durations(&clips), settings.video_crossfade),
-            music_crossfades: fit_music_crossfades(&durations(&music), settings.audio_crossfade),
+            video_crossfade,
+            music_crossfades: fit_music_crossfades(&durations(&music), audio_crossfade),
             video_volume: limit(settings.video_volume / 100.0, MAX_VOLUME),
             include_video_audio: settings.include_video_audio && clips.iter().any(|c| c.info.has_audio),
-            cut_music_at_end: settings.cut_music_at_end,
+            cut_music_at_end: settings.cut_music_at_end || settings.loop_music,
+            music_fade_out: settings.music_fade_out,
             clips,
             music,
         })
@@ -93,12 +107,11 @@ impl Montage {
     }
 
     fn video_duration(&self) -> f64 {
-        let total: f64 = durations(&self.clips).iter().sum();
-        total - self.video_crossfade * (self.clips.len() - 1) as f64
+        chain_duration(&durations(&self.clips), &vec![self.video_crossfade; self.clips.len() - 1])
     }
 
     fn music_duration(&self) -> f64 {
-        let total = durations(&self.music).iter().sum::<f64>() - self.music_crossfades.iter().sum::<f64>();
+        let total = chain_duration(&durations(&self.music), &self.music_crossfades);
         if self.cut_music_at_end {
             total.min(self.video_duration())
         } else {
@@ -275,10 +288,20 @@ impl Montage {
             filters.push(format!("[{}:a:0]{AUDIO_FORMAT},volume={}[ma{i}]", first_input + i, track.volume));
         }
         let chained = push_audio_chain(filters, "ma", &self.music_crossfades);
-        if !self.cut_music_at_end {
+
+        let end = self.music_duration();
+        let fade_out = limit(self.music_fade_out, end);
+        let mut ending = Vec::new();
+        if self.cut_music_at_end {
+            ending.push(format!("atrim=duration={end}"));
+        }
+        if fade_out > 0.0 {
+            ending.push(format!("afade=t=out:st={}:d={fade_out}", end - fade_out));
+        }
+        if ending.is_empty() {
             return chained;
         }
-        filters.push(format!("{chained}atrim=duration={}[music]", self.video_duration()));
+        filters.push(format!("{chained}{}[music]", ending.join(",")));
         "[music]".to_string()
     }
 
@@ -350,6 +373,26 @@ fn fit_music_crossfades(durations: &[f64], wanted: f64) -> Vec<f64> {
             fade
         })
         .collect()
+}
+
+/// Reprend les morceaux dans l'ordre jusqu'a couvrir `target` secondes.
+fn repeat_music(music: &[Input], crossfade: f64, target: f64) -> Result<Vec<Input>, String> {
+    let mut repeated = music.to_vec();
+    loop {
+        let lengths = durations(&repeated);
+        if chain_duration(&lengths, &fit_music_crossfades(&lengths, crossfade)) >= target {
+            return Ok(repeated);
+        }
+        if repeated.len() >= MAX_LOOPED_TRACKS {
+            return Err("La musique est trop courte pour être répétée sur toute la vidéo".to_string());
+        }
+        repeated.push(music[repeated.len() % music.len()].clone());
+    }
+}
+
+/// Duree totale de pistes enchainees, fondus deduits.
+fn chain_duration(durations: &[f64], crossfades: &[f64]) -> f64 {
+    durations.iter().sum::<f64>() - crossfades.iter().sum::<f64>()
 }
 
 fn durations(inputs: &[Input]) -> Vec<f64> {
@@ -494,6 +537,40 @@ mod tests {
         project.audio_tracks[2].solo = true;
         let cmd = cpu_command(&project, |_| video(30.0));
         assert!(cmd.contains(&"o.mp3".to_string()) && !cmd.contains(&"n.mp3".to_string()));
+    }
+
+    #[test]
+    fn la_musique_se_repete_jusqu_a_la_fin_de_la_video() {
+        let mut project = project(&["a.mp4"], &["m.mp3", "n.mp3"]);
+        project.settings.loop_music = true;
+        project.settings.audio_crossfade = 2.0;
+        let montage =
+            Montage::new(&project, |path| video(if path == "a.mp4" { 60.0 } else { 12.0 })).unwrap();
+        let order: Vec<_> = montage.music.iter().map(|track| track.path.as_str()).collect();
+        assert_eq!(order, ["m.mp3", "n.mp3", "m.mp3", "n.mp3", "m.mp3", "n.mp3"]);
+        assert_eq!(montage.duration(None), 60.0);
+    }
+
+    #[test]
+    fn une_musique_trop_courte_ne_se_repete_pas_sans_fin() {
+        let mut project = project(&["a.mp4"], &["m.mp3"]);
+        project.settings.loop_music = true;
+        let montage = |seconds| Montage::new(&project, move |path| video(if path == "a.mp4" { 60.0 } else { seconds }));
+        // Fondu de 10 s par defaut, ramene a la moitie du morceau
+        assert_eq!(montage(5.0).unwrap().music.len(), 23);
+        assert!(montage(0.5).is_err());
+    }
+
+    #[test]
+    fn la_musique_s_eteint_a_la_fin() {
+        let mut project = project(&["a.mp4"], &["m.mp3"]);
+        project.settings.music_fade_out = 4.0;
+        let ending = |project: &Project| {
+            filters(&cpu_command(project, |path| video(if path == "a.mp4" { 20.0 } else { 30.0 })))
+        };
+        assert!(ending(&project).contains("[ma0]afade=t=out:st=26:d=4[music]"));
+        project.settings.cut_music_at_end = true;
+        assert!(ending(&project).contains("[ma0]atrim=duration=20,afade=t=out:st=16:d=4[music]"));
     }
 
     #[test]
