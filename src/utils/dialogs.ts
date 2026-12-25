@@ -11,14 +11,15 @@ export async function chooseFiles(name: string, extensions: string[]): Promise<s
   return paths ?? [];
 }
 
-/** Demande où enregistrer, en ajoutant l'extension si elle a été oubliée. */
+/** Demande où enregistrer, en ajoutant l'extension si le nom n'en a pas une acceptée. */
 export async function chooseSavePath(
   name: string,
   extension: string,
-  defaultPath: string
+  defaultPath: string,
+  acceptedExtensions: string[] = [extension]
 ): Promise<string | null> {
   const path = await save({ filters: [{ name, extensions: [extension] }], defaultPath });
-  if (!path || hasExtension(path, [`.${extension}`])) return path;
+  if (!path || hasExtension(path, acceptedExtensions.map((accepted) => `.${accepted}`))) return path;
 
   // La fenêtre du système n'a pas vu ce nom-là : à nous de prévenir avant de remplacer
   const completePath = `${path}.${extension}`;

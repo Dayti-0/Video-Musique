@@ -11,6 +11,7 @@ const formatInfo: Record<OutputFormat, { label: string; description: string }> =
   mp4: { label: 'MP4', description: 'Compatible partout' },
   webm: { label: 'WebM', description: 'Pour le web' },
 };
+const formats = Object.keys(formatInfo) as OutputFormat[];
 
 function ProgressSection() {
   const { isExporting, isCancelling, exportProgress, cancelExport } = useStore(
@@ -66,7 +67,7 @@ function ExportPanel() {
   const handleExport = async () => {
     try {
       const { label } = formatInfo[outputFormat];
-      const path = await chooseSavePath(label, outputFormat, `export.${outputFormat}`);
+      const path = await chooseSavePath(label, outputFormat, `export.${outputFormat}`, formats);
       if (path) await startExport(path);
     } catch (error) {
       showError(error);
@@ -89,7 +90,7 @@ function ExportPanel() {
       ) : (
         <div className="space-y-3">
           <div className="grid grid-cols-3 gap-2" role="group" aria-label="Format de sortie">
-            {(Object.keys(formatInfo) as OutputFormat[]).map((format) => (
+            {formats.map((format) => (
               <button
                 key={format}
                 onClick={() => setOutputFormat(format)}
