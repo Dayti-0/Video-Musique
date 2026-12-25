@@ -9,8 +9,12 @@ import {
   Dependencies,
   ExportResult,
   DEFAULT_SETTINGS,
+  SUPPORTED_AUDIO_EXTENSIONS,
+  SUPPORTED_VIDEO_EXTENSIONS,
   createAudioTrack,
   createVideoClip,
+  getFileName,
+  hasExtension,
 } from '../types';
 
 interface AppState {
@@ -23,7 +27,10 @@ interface AppState {
   isExporting: boolean;
   exportProgress: number;
   isGeneratingPreview: boolean;
+  isCancelling: boolean;
+  isDraggingFiles: boolean;
   statusMessage: string;
+  statusIsError: boolean;
 
   // GPU Info
   gpuInfo: GpuInfo | null;
@@ -46,256 +53,291 @@ interface AppState {
   moveAudioTrack: (fromIndex: number, toIndex: number) => void;
   clearAudioTracks: () => void;
 
+  // Actions - Drag and drop
+  addDroppedFiles: (paths: string[]) => Promise<void>;
+  setDraggingFiles: (isDragging: boolean) => void;
+
   // Actions - Settings
   updateSettings: (updates: Partial<ProjectSettings>) => void;
 
   // Actions - Export
-  startExport: (outputPath: string) => Promise<ExportResult>;
-  cancelExport: () => void;
+  startExport: (outputPath: string) => Promise<void>;
+  cancelExport: () => Promise<void>;
   setExportProgress: (progress: number) => void;
 
   // Actions - Preview
-  generatePreview: (fullLength?: boolean) => Promise<string | null>;
-  playPreview: (path: string) => Promise<void>;
+  showPreview: (fullLength: boolean) => Promise<void>;
 
   // Actions - Project
   newProject: () => void;
   saveProject: (path: string) => Promise<void>;
   loadProject: (path: string) => Promise<void>;
-  setCurrentProjectPath: (path: string | null) => void;
 
   // Actions - System
   checkDependencies: () => Promise<void>;
   detectGpu: () => Promise<void>;
   setStatusMessage: (message: string) => void;
+  showError: (error: unknown) => void;
 }
 
-export const useStore = create<AppState>((set, get) => ({
-  // Initial state
-  videos: [],
-  audioTracks: [],
-  settings: DEFAULT_SETTINGS,
-  isExporting: false,
-  exportProgress: 0,
-  isGeneratingPreview: false,
-  statusMessage: '',
-  gpuInfo: null,
-  dependencies: null,
-  currentProjectPath: null,
-  hasUnsavedChanges: false,
+const status = (statusMessage: string) => ({ statusMessage, statusIsError: false });
+const failure = (error: unknown) => ({
+  statusMessage: error instanceof Error ? error.message : String(error),
+  statusIsError: true,
+});
 
-  // Videos
-  addVideos: async (paths) => {
+const readDurations = (paths: string[]) => invoke<number[]>('get_durations_parallel', { paths });
+
+const unreadableMessage = (paths: string[]) =>
+  `Introuvable ou illisible : ${paths.map(getFileName).join(', ')}`;
+
+function moveItem<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  const moved = [...items];
+  const [item] = moved.splice(fromIndex, 1);
+  moved.splice(toIndex, 0, item);
+  return moved;
+}
+
+function describeExport(result: ExportResult): string {
+  const method = result.encoder === 'copy' ? 'image copiée sans perte' : result.encoder;
+  return `Export terminé en ${result.duration_seconds.toFixed(1)} s (${method})`;
+}
+
+export const useStore = create<AppState>((set, get) => {
+  const getProject = (): Project => {
+    const { videos, audioTracks, settings } = get();
+    return { videos, audio_tracks: audioTracks, settings };
+  };
+
+  /** Lit les durées, puis ajoute les fichiers lisibles et signale les autres. */
+  const addFiles = async (
+    paths: string[],
+    append: (state: AppState, readable: [path: string, duration: number][]) => Partial<AppState>
+  ) => {
+    if (paths.length === 0) return;
     try {
-      const durations = await invoke<number[]>('get_durations_parallel', { paths });
-      const newVideos = paths.map((path, i) => createVideoClip(path, durations[i]));
+      const durations = await readDurations(paths);
+      const files = paths.map((path, i): [string, number] => [path, durations[i]]);
+      const readable = files.filter(([, duration]) => duration > 0);
+      const unreadable = files.filter(([, duration]) => duration <= 0).map(([path]) => path);
+
+      if (readable.length > 0) {
+        set((state) => ({ ...append(state, readable), hasUnsavedChanges: true, ...status('') }));
+      }
+      if (unreadable.length > 0) set(failure(unreadableMessage(unreadable)));
+    } catch (error) {
+      set(failure(error));
+    }
+  };
+
+  return {
+    // Initial state
+    videos: [],
+    audioTracks: [],
+    settings: DEFAULT_SETTINGS,
+    isExporting: false,
+    exportProgress: 0,
+    isGeneratingPreview: false,
+    isCancelling: false,
+    isDraggingFiles: false,
+    statusMessage: '',
+    statusIsError: false,
+    gpuInfo: null,
+    dependencies: null,
+    currentProjectPath: null,
+    hasUnsavedChanges: false,
+
+    // Videos
+    addVideos: (paths) =>
+      addFiles(paths, (state, files) => ({
+        videos: [...state.videos, ...files.map((file) => createVideoClip(...file))],
+      })),
+
+    removeVideo: (index) => {
       set((state) => ({
-        videos: [...state.videos, ...newVideos],
+        videos: state.videos.filter((_, i) => i !== index),
         hasUnsavedChanges: true,
       }));
-    } catch (error) {
-      console.error('Erreur lors de l\'ajout des videos:', error);
-    }
-  },
+    },
 
-  removeVideo: (index) => {
-    set((state) => ({
-      videos: state.videos.filter((_, i) => i !== index),
-      hasUnsavedChanges: true,
-    }));
-  },
-
-  moveVideo: (fromIndex, toIndex) => {
-    set((state) => {
-      const videos = [...state.videos];
-      const [removed] = videos.splice(fromIndex, 1);
-      videos.splice(toIndex, 0, removed);
-      return { videos, hasUnsavedChanges: true };
-    });
-  },
-
-  clearVideos: () => set({ videos: [], hasUnsavedChanges: true }),
-
-  // Audio
-  addAudioTracks: async (paths) => {
-    try {
-      const durations = await invoke<number[]>('get_durations_parallel', { paths });
-      const newTracks = paths.map((path, i) => createAudioTrack(path, durations[i]));
+    moveVideo: (fromIndex, toIndex) => {
       set((state) => ({
-        audioTracks: [...state.audioTracks, ...newTracks],
+        videos: moveItem(state.videos, fromIndex, toIndex),
         hasUnsavedChanges: true,
       }));
-    } catch (error) {
-      console.error('Erreur lors de l\'ajout des pistes audio:', error);
-    }
-  },
+    },
 
-  removeAudioTrack: (index) => {
-    set((state) => ({
-      audioTracks: state.audioTracks.filter((_, i) => i !== index),
-      hasUnsavedChanges: true,
-    }));
-  },
+    clearVideos: () => set({ videos: [], hasUnsavedChanges: true }),
 
-  updateAudioTrack: (index, updates) => {
-    set((state) => ({
-      audioTracks: state.audioTracks.map((track, i) =>
-        i === index ? { ...track, ...updates } : track
-      ),
-      hasUnsavedChanges: true,
-    }));
-  },
+    // Audio
+    addAudioTracks: (paths) =>
+      addFiles(paths, (state, files) => ({
+        audioTracks: [...state.audioTracks, ...files.map((file) => createAudioTrack(...file))],
+      })),
 
-  moveAudioTrack: (fromIndex, toIndex) => {
-    set((state) => {
-      const tracks = [...state.audioTracks];
-      const [removed] = tracks.splice(fromIndex, 1);
-      tracks.splice(toIndex, 0, removed);
-      return { audioTracks: tracks, hasUnsavedChanges: true };
-    });
-  },
+    removeAudioTrack: (index) => {
+      set((state) => ({
+        audioTracks: state.audioTracks.filter((_, i) => i !== index),
+        hasUnsavedChanges: true,
+      }));
+    },
 
-  clearAudioTracks: () => set({ audioTracks: [], hasUnsavedChanges: true }),
+    updateAudioTrack: (index, updates) => {
+      set((state) => ({
+        audioTracks: state.audioTracks.map((track, i) =>
+          i === index ? { ...track, ...updates } : track
+        ),
+        hasUnsavedChanges: true,
+      }));
+    },
 
-  // Settings
-  updateSettings: (updates) => {
-    set((state) => ({
-      settings: { ...state.settings, ...updates },
-      hasUnsavedChanges: true,
-    }));
-  },
+    moveAudioTrack: (fromIndex, toIndex) => {
+      set((state) => ({
+        audioTracks: moveItem(state.audioTracks, fromIndex, toIndex),
+        hasUnsavedChanges: true,
+      }));
+    },
 
-  // Export
-  startExport: async (outputPath) => {
-    const { videos, audioTracks, settings } = get();
-    set({ isExporting: true, exportProgress: 0, statusMessage: 'Export en cours...' });
+    clearAudioTracks: () => set({ audioTracks: [], hasUnsavedChanges: true }),
 
-    try {
-      const project: Project = { videos, audio_tracks: audioTracks, settings };
-      const result = await invoke<ExportResult>('export_project', {
-        project,
-        outputPath,
-        useGpu: settings.use_gpu,
-        speedPreset: settings.speed_preset,
-      });
+    // Drag and drop
+    addDroppedFiles: async (paths) => {
+      const videos = paths.filter((path) => hasExtension(path, SUPPORTED_VIDEO_EXTENSIONS));
+      const tracks = paths.filter((path) => hasExtension(path, SUPPORTED_AUDIO_EXTENSIONS));
+      if (videos.length + tracks.length === 0) {
+        set(failure('Format non pris en charge'));
+        return;
+      }
+      await get().addVideos(videos);
+      await get().addAudioTracks(tracks);
+    },
 
+    setDraggingFiles: (isDraggingFiles) => set({ isDraggingFiles }),
+
+    // Settings
+    updateSettings: (updates) => {
+      set((state) => ({
+        settings: { ...state.settings, ...updates },
+        hasUnsavedChanges: true,
+      }));
+    },
+
+    // Export
+    startExport: async (outputPath) => {
+      const { settings } = get();
+      set({ isExporting: true, exportProgress: 0, ...status('Export en cours...') });
+
+      try {
+        const result = await invoke<ExportResult>('export_project', {
+          project: getProject(),
+          outputPath,
+          useGpu: settings.use_gpu,
+          speedPreset: settings.speed_preset,
+        });
+
+        if (result.success) set(status(describeExport(result)));
+        else if (result.cancelled) set(status('Export annulé'));
+        else set(failure(result.error || "L'export a échoué"));
+      } catch (error) {
+        set(failure(error));
+      } finally {
+        set({ isExporting: false, isCancelling: false });
+      }
+    },
+
+    // Le traitement n'est fini que lorsque ffmpeg s'est arrêté : startExport le dira
+    cancelExport: async () => {
+      set({ isCancelling: true });
+      try {
+        await invoke('cancel_export');
+      } catch (error) {
+        set({ isCancelling: false, ...failure(error) });
+      }
+    },
+
+    setExportProgress: (progress) => set({ exportProgress: progress }),
+
+    // Preview
+    showPreview: async (fullLength) => {
+      set({ isGeneratingPreview: true, exportProgress: 0, ...status("Génération de l'aperçu...") });
+
+      try {
+        const path = await invoke<string | null>('create_preview', {
+          project: getProject(),
+          fullLength,
+        });
+        if (path) {
+          await invoke('play_preview', { path });
+          set(status('Aperçu prêt'));
+        } else {
+          set(status('Aperçu annulé'));
+        }
+      } catch (error) {
+        set(failure(error));
+      } finally {
+        set({ isGeneratingPreview: false, isCancelling: false });
+      }
+    },
+
+    // Project
+    newProject: () => {
       set({
-        isExporting: false,
-        exportProgress: 100,
-        statusMessage: result.success ? 'Export termine!' : (result.error || 'Erreur'),
-      });
-
-      return result;
-    } catch (error) {
-      set({ isExporting: false, statusMessage: `Erreur: ${error}` });
-      throw error;
-    }
-  },
-
-  cancelExport: () => {
-    invoke('cancel_export');
-    set({ isExporting: false, statusMessage: 'Export annule' });
-  },
-
-  setExportProgress: (progress) => set({ exportProgress: progress }),
-
-  // Preview
-  generatePreview: async (fullLength = false) => {
-    const { videos, audioTracks, settings } = get();
-    set({ isGeneratingPreview: true, statusMessage: 'Generation de la preview...' });
-
-    try {
-      const project: Project = { videos, audio_tracks: audioTracks, settings };
-      const path = await invoke<string>('create_preview', {
-        project,
-        clipSeconds: fullLength ? null : 60,
-      });
-
-      set({ isGeneratingPreview: false, statusMessage: 'Preview generee' });
-      return path;
-    } catch (error) {
-      set({ isGeneratingPreview: false, statusMessage: `Erreur: ${error}` });
-      return null;
-    }
-  },
-
-  playPreview: async (path) => {
-    try {
-      await invoke('play_preview', { path });
-    } catch (error) {
-      console.error('Erreur lors de la lecture:', error);
-    }
-  },
-
-  // Project
-  newProject: () => {
-    set({
-      videos: [],
-      audioTracks: [],
-      settings: DEFAULT_SETTINGS,
-      currentProjectPath: null,
-      hasUnsavedChanges: false,
-      statusMessage: 'Nouveau projet',
-    });
-  },
-
-  saveProject: async (path) => {
-    const { videos, audioTracks, settings } = get();
-    const project: Project = { videos, audio_tracks: audioTracks, settings };
-
-    try {
-      await invoke('save_project', { project, filePath: path });
-      set({
-        currentProjectPath: path,
+        videos: [],
+        audioTracks: [],
+        settings: DEFAULT_SETTINGS,
+        currentProjectPath: null,
         hasUnsavedChanges: false,
-        statusMessage: 'Projet sauvegarde',
+        ...status('Nouveau projet'),
       });
-    } catch (error) {
-      set({ statusMessage: `Erreur de sauvegarde: ${error}` });
-      throw error;
-    }
-  },
+    },
 
-  loadProject: async (path) => {
-    try {
+    saveProject: async (path) => {
+      await invoke('save_project', { project: getProject(), filePath: path });
+      set({ currentProjectPath: path, hasUnsavedChanges: false, ...status('Projet sauvegardé') });
+    },
+
+    loadProject: async (path) => {
       const project = await invoke<Project>('load_project', { filePath: path });
+      const media = [...project.videos, ...project.audio_tracks];
+      const durations = await readDurations(media.map((item) => item.path));
+      const refresh = <T extends VideoClip | AudioTrack>(items: T[], firstIndex: number) =>
+        items.map((item, i) => ({
+          ...item,
+          name: item.name || getFileName(item.path),
+          duration: durations[firstIndex + i],
+        }));
+
       set({
-        videos: project.videos,
-        audioTracks: project.audio_tracks,
+        videos: refresh(project.videos, 0),
+        audioTracks: refresh(project.audio_tracks, project.videos.length),
         settings: project.settings,
         currentProjectPath: path,
         hasUnsavedChanges: false,
-        statusMessage: 'Projet charge',
+        ...status('Projet chargé'),
       });
-    } catch (error) {
-      set({ statusMessage: `Erreur de chargement: ${error}` });
-      throw error;
-    }
-  },
 
-  setCurrentProjectPath: (path) => set({ currentProjectPath: path }),
+      const missing = media.filter((_, i) => durations[i] <= 0).map((item) => item.path);
+      if (missing.length > 0) set(failure(unreadableMessage(missing)));
+    },
 
-  // System
-  checkDependencies: async () => {
-    try {
-      const deps = await invoke<Dependencies>('check_dependencies');
-      set({ dependencies: deps });
-    } catch (error) {
-      console.error('Erreur lors de la verification des dependances:', error);
-    }
-  },
-
-  detectGpu: async () => {
-    try {
-      const info = await invoke<GpuInfo>('get_gpu_info');
-      set({ gpuInfo: info });
-      if (info.available) {
-        set({ statusMessage: `GPU detecte: ${info.gpu_type}` });
+    // System
+    checkDependencies: async () => {
+      try {
+        set({ dependencies: await invoke<Dependencies>('check_dependencies') });
+      } catch (error) {
+        set(failure(error));
       }
-    } catch (error) {
-      console.error('Erreur lors de la detection GPU:', error);
-    }
-  },
+    },
 
-  setStatusMessage: (message) => set({ statusMessage: message }),
-}));
+    detectGpu: async () => {
+      try {
+        set({ gpuInfo: await invoke<GpuInfo>('get_gpu_info') });
+      } catch (error) {
+        set(failure(error));
+      }
+    },
+
+    setStatusMessage: (message) => set(status(message)),
+    showError: (error) => set(failure(error)),
+  };
+});

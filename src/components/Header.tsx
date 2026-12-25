@@ -1,81 +1,68 @@
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { open } from '@tauri-apps/plugin-dialog';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/useStore';
+import { getFileName } from '../types';
+import { chooseSavePath, confirmLoss } from '../utils/dialogs';
+
+const PROJECT_FILES = 'Projets Video-Musique';
 
 function Header() {
-  const {
-    newProject,
-    saveProject,
-    loadProject,
-    currentProjectPath,
-    hasUnsavedChanges,
-    setStatusMessage,
-  } = useStore();
+  const { newProject, saveProject, loadProject, currentProjectPath, hasUnsavedChanges, showError } =
+    useStore(
+      useShallow((state) => ({
+        newProject: state.newProject,
+        saveProject: state.saveProject,
+        loadProject: state.loadProject,
+        currentProjectPath: state.currentProjectPath,
+        hasUnsavedChanges: state.hasUnsavedChanges,
+        showError: state.showError,
+      }))
+    );
 
-  const handleNew = async () => {
-    if (hasUnsavedChanges) {
-      const confirmed = window.confirm(
-        'Vous avez des modifications non sauvegardees. Voulez-vous continuer?'
-      );
-      if (!confirmed) return;
-    }
-    newProject();
+  /** Lance une action et montre son erreur dans la barre du bas. */
+  const run = (action: () => Promise<void>) => () => action().catch(showError);
+
+  const canDiscard = async () =>
+    !hasUnsavedChanges ||
+    confirmLoss(
+      'Le projet a des modifications non sauvegardées. Continuer sans les garder ?',
+      'Continuer'
+    );
+
+  const handleNew = run(async () => {
+    if (await canDiscard()) newProject();
+  });
+
+  const handleOpen = run(async () => {
+    if (!(await canDiscard())) return;
+    const path = await open({ filters: [{ name: PROJECT_FILES, extensions: ['mixproj'] }] });
+    if (path) await loadProject(path);
+  });
+
+  const saveAs = async () => {
+    const path = await chooseSavePath(
+      PROJECT_FILES,
+      'mixproj',
+      currentProjectPath ?? 'projet.mixproj'
+    );
+    if (path) await saveProject(path);
   };
 
-  const handleOpen = async () => {
-    try {
-      const path = await open({
-        filters: [{ name: 'Projets Video-Musique', extensions: ['mixproj'] }],
-      });
-      if (path) {
-        await loadProject(path as string);
-      }
-    } catch (error) {
-      setStatusMessage(`Erreur: ${error}`);
-    }
-  };
-
-  const handleSave = async () => {
-    try {
-      if (currentProjectPath) {
-        await saveProject(currentProjectPath);
-      } else {
-        await handleSaveAs();
-      }
-    } catch (error) {
-      setStatusMessage(`Erreur: ${error}`);
-    }
-  };
-
-  const handleSaveAs = async () => {
-    try {
-      const path = await save({
-        filters: [{ name: 'Projets Video-Musique', extensions: ['mixproj'] }],
-        defaultPath: 'projet.mixproj',
-      });
-      if (path) {
-        await saveProject(path);
-      }
-    } catch (error) {
-      setStatusMessage(`Erreur: ${error}`);
-    }
-  };
-
-  const projectName = currentProjectPath
-    ? currentProjectPath.split('/').pop()?.split('\\').pop() || 'Projet'
-    : 'Nouveau projet';
+  const handleSave = run(() => (currentProjectPath ? saveProject(currentProjectPath) : saveAs()));
+  const handleSaveAs = run(saveAs);
 
   return (
     <header className="bg-dark-500 border-b border-dark-200 px-4 py-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
           <h1 className="text-xl font-bold text-primary-500">Video-Musique</h1>
-          <span className="text-gray-400 text-sm">
-            {projectName}
+          <span className="text-gray-400 text-sm truncate" title={currentProjectPath ?? undefined}>
+            {currentProjectPath ? getFileName(currentProjectPath) : 'Nouveau projet'}
             {hasUnsavedChanges && ' *'}
           </span>
         </div>
 
-        <nav className="flex items-center gap-2">
+        <nav className="flex items-center gap-2 shrink-0">
           <button onClick={handleNew} className="btn btn-secondary text-sm">
             Nouveau
           </button>

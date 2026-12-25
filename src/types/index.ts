@@ -68,7 +68,7 @@ export interface Config {
 }
 
 export const SUPPORTED_VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.mov', '.avi', '.webm'];
-export const SUPPORTED_AUDIO_EXTENSIONS = ['.mp3', '.wav', '.flac', '.aac', '.ogg'];
+export const SUPPORTED_AUDIO_EXTENSIONS = ['.mp3', '.wav', '.flac', '.aac', '.m4a', '.ogg'];
 
 export const DEFAULT_SETTINGS: ProjectSettings = {
   include_video_audio: true,
@@ -82,12 +82,21 @@ export const DEFAULT_SETTINGS: ProjectSettings = {
   speed_preset: 'balanced',
 };
 
+/** Nom du fichier seul, pour un chemin Linux, macOS ou Windows. */
+export function getFileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+export function hasExtension(path: string, extensions: string[]): boolean {
+  const name = path.toLowerCase();
+  return extensions.some((extension) => name.endsWith(extension));
+}
+
 export function createAudioTrack(path: string, duration: number = 0): AudioTrack {
-  const name = path.split('/').pop() || path.split('\\').pop() || path;
   return {
     path,
     volume: 1.0,
-    name,
+    name: getFileName(path),
     duration,
     mute: false,
     solo: false,
@@ -95,10 +104,9 @@ export function createAudioTrack(path: string, duration: number = 0): AudioTrack
 }
 
 export function createVideoClip(path: string, duration: number = 0): VideoClip {
-  const name = path.split('/').pop() || path.split('\\').pop() || path;
   return {
     path,
-    name,
+    name: getFileName(path),
     duration,
   };
 }
@@ -114,16 +122,41 @@ export function getActiveTracks(tracks: AudioTrack[]): AudioTrack[] {
   return tracks.filter((t) => !t.mute);
 }
 
-export function getVideoDuration(videos: VideoClip[], crossfade: number): number {
-  if (videos.length === 0) return 0;
+/**
+ * Fondu réellement appliqué : raccourci si un clip est trop court pour lui.
+ * Même calcul que `fit_video_crossfade` dans `src-tauri/src/command.rs`.
+ */
+export function getVideoCrossfade(videos: VideoClip[], crossfade: number): number {
+  if (videos.length < 2) return 0;
 
-  const base = videos.reduce((sum, v) => sum + v.duration, 0);
-  const overlap = crossfade * Math.max(videos.length - 1, 0);
-  return Math.max(base - overlap, 0);
+  const longestPossible = videos.map((video, i) =>
+    i === 0 || i === videos.length - 1 ? video.duration : video.duration / 2
+  );
+  return Math.max(Math.min(crossfade, ...longestPossible), 0);
 }
 
-export function getMusicDuration(tracks: AudioTrack[]): number {
-  return getActiveTracks(tracks).reduce((sum, t) => sum + t.duration, 0);
+export function getVideoDuration(videos: VideoClip[], crossfade: number): number {
+  const base = videos.reduce((sum, v) => sum + v.duration, 0);
+  return base - getVideoCrossfade(videos, crossfade) * Math.max(videos.length - 1, 0);
+}
+
+/** Même calcul que `fit_music_crossfades` dans `src-tauri/src/command.rs`. */
+export function getMusicDuration(tracks: AudioTrack[], crossfade: number): number {
+  return getActiveTracks(tracks).reduce((total, track, i) => {
+    const fade = i === 0 ? 0 : Math.max(Math.min(crossfade, total, track.duration), 0);
+    return total + track.duration - fade;
+  }, 0);
+}
+
+/** Durée du fichier exporté : la musique peut continuer après la vidéo. */
+export function getExportDuration(
+  videos: VideoClip[],
+  tracks: AudioTrack[],
+  settings: ProjectSettings
+): number {
+  const video = getVideoDuration(videos, settings.video_crossfade);
+  if (!settings.include_music || settings.cut_music_at_end) return video;
+  return Math.max(video, getMusicDuration(tracks, settings.audio_crossfade));
 }
 
 export function formatDuration(seconds: number): string {
