@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioTrack {
@@ -19,16 +20,6 @@ pub struct AudioTrack {
 
 fn default_volume() -> f64 {
     1.0
-}
-
-impl AudioTrack {
-    pub fn get_effective_volume(&self) -> f64 {
-        if self.mute {
-            0.0
-        } else {
-            self.volume.min(1.1)
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +76,7 @@ impl Default for ProjectSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Project {
     #[serde(default)]
     pub videos: Vec<VideoClip>,
@@ -93,16 +84,6 @@ pub struct Project {
     pub audio_tracks: Vec<AudioTrack>,
     #[serde(default)]
     pub settings: ProjectSettings,
-}
-
-impl Default for Project {
-    fn default() -> Self {
-        Self {
-            videos: Vec::new(),
-            audio_tracks: Vec::new(),
-            settings: ProjectSettings::default(),
-        }
-    }
 }
 
 impl Project {
@@ -117,20 +98,6 @@ impl Project {
         } else {
             self.audio_tracks.iter().filter(|t| !t.mute).collect()
         }
-    }
-
-    pub fn get_video_duration(&self) -> f64 {
-        if self.videos.is_empty() {
-            return 0.0;
-        }
-
-        let base: f64 = self.videos.iter().map(|v| v.duration).sum();
-        let overlap = self.settings.video_crossfade * (self.videos.len() as f64 - 1.0).max(0.0);
-        (base - overlap).max(0.0)
-    }
-
-    pub fn get_music_duration(&self) -> f64 {
-        self.get_active_tracks().iter().map(|t| t.duration).sum()
     }
 }
 
@@ -186,18 +153,34 @@ fn get_config_path() -> PathBuf {
     dirs::home_dir().unwrap_or_default().join(".video_musique_config.json")
 }
 
+/// Ecrit a cote puis remplace : une ecriture interrompue ne detruit pas l'ancien fichier.
+fn write_safely(path: &Path, content: &str) -> io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+    fs::write(&temp, content)?;
+    fs::rename(&temp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
 // Tauri commands
 
 #[tauri::command]
 pub fn save_project(project: Project, file_path: String) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
-    fs::write(&file_path, json).map_err(|e| format!("Impossible de sauvegarder le projet: {}", e))
+    write_safely(Path::new(&file_path), &json).map_err(|e| format!("Impossible de sauvegarder le projet: {}", e))
 }
 
 #[tauri::command]
 pub fn load_project(file_path: String) -> Result<Project, String> {
     let content = fs::read_to_string(&file_path).map_err(|e| format!("Impossible de charger le projet: {}", e))?;
     serde_json::from_str(&content).map_err(|e| format!("Format de projet invalide: {}", e))
+}
+
+#[tauri::command]
+pub fn path_exists(path: String) -> bool {
+    Path::new(&path).exists()
 }
 
 #[tauri::command]
@@ -217,5 +200,5 @@ pub fn get_config() -> Config {
 pub fn set_config(config: Config) -> Result<(), String> {
     let config_path = get_config_path();
     let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
-    fs::write(&config_path, json).map_err(|e| format!("Impossible de sauvegarder la configuration: {}", e))
+    write_safely(&config_path, &json).map_err(|e| format!("Impossible de sauvegarder la configuration: {}", e))
 }
